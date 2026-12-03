@@ -1,10 +1,20 @@
 # ThreeJSCrackedScreen
 
+**Live demo:** https://crackedscreen.sudarshantechlabs.com
+
 ![License: MIT](https://img.shields.io/badge/license-MIT-green) ![three.js r170](https://img.shields.io/badge/three.js-r170-black) ![WebGL](https://img.shields.io/badge/platform-WebGL-blue)
 
 > A phone home screen that works until you tap it: every tap adds a spiderweb crack that shifts and bends the picture, with ink blots and dead pixel lines underneath, rendered live with three.js.
 
 ThreeJSCrackedScreen is a single-page WebGL piece. A real 3D phone stands in a photographed living room. Its display shows a home screen with a live clock, app icons and a dock, and you can swipe between its pages. Each tap cracks the glass from that point; the cracks build up, the pieces of glass sit slightly askew, and the display under them starts to fail. It is for anyone who has ever dropped a phone.
+
+## Screenshots
+
+![ThreeJSCrackedScreen screenshot 1](screenshots/screenshot-1.jpg)
+![ThreeJSCrackedScreen screenshot 2](screenshots/screenshot-2.jpg)
+![ThreeJSCrackedScreen screenshot 3](screenshots/screenshot-3.jpg)
+![ThreeJSCrackedScreen screenshot 4](screenshots/screenshot-4.jpg)
+![ThreeJSCrackedScreen screenshot 5](screenshots/screenshot-5.jpg)
 
 ## Overview
 
@@ -54,6 +64,22 @@ Requirements: a current browser with WebGL and an internet connection. three.js 
 - Fonts: Inter and Inter Tight from Google Fonts; app icons are system emoji
 - Room and light: [Kiara Interior](https://polyhaven.com/a/kiara_interior) HDRI from [Poly Haven](https://polyhaven.com/) (CC0), as a 1k `.hdr` (base64 text)
 - Node checks: three.js r170 (MIT), fetched into `checks/vendor/` and not committed
+
+## Deployment
+
+Deployed to **Cloudflare Pages**, connected to this GitHub repo, at
+**https://crackedscreen.sudarshantechlabs.com**. Every push to `main` deploys automatically.
+
+| Setting | Value |
+| --- | --- |
+| Production branch | `main` |
+| Framework preset | None |
+| Build command | (empty, there is no build) |
+| Build output directory | `/` |
+
+`_headers` adds the security headers. There is no `_redirects`: it is one page with no routes.
+
+**Visit counter.** `functions/api/visits.js` is a Cloudflare Pages Function at `/api/visits` (GET reads, POST adds one). The page counts one visit per browser per day and shows the total in the bottom-right corner. The count is stored in the shared D1 database `sudarshantechlabs-visits`, bound to the Pages project as `DB`, in the row `crackedscreen`; the table creates itself. Without the binding, or on a local server, the counter simply stays hidden.
 
 ## License
 
