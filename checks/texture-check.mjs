@@ -47,13 +47,23 @@ const MIPMAP_FILTERS = new Set([
     let phonePx;
     ${pxLine}
     return { W, phonePx };`);
+  /* The page's own pixel-ratio cap, read out of resize() rather than written here: it caps small
+     screens lower than large ones, because the transmission pass is sized to the drawing buffer and
+     costs the square of it. Hard-coding [1, 2] here meant the minification figure stopped matching
+     the page the moment that cap changed. */
+  const capM = src.match(/renderer\.setPixelRatio\(Math\.min\(dpr, Math\.min\(w, h\) < (\d+) \? ([\d.]+) : ([\d.]+)\)\);/);
+  assert.ok(capM, "the pixel-ratio cap in resize() was not found; this check's minification figure needs it");
+  const [, smallBelow, smallCap, bigCap] = capM.map(Number);
+  const capFor = (w, h) => (Math.min(w, h) < smallBelow ? smallCap : bigCap);
+
   let worst = 0, worstAt = null;
-  // A laptop, a tall phone and a wide desktop, at pixel ratios 1 and 2 (the page's own cap).
+  // A laptop, a tall phone and a wide desktop, at the pixel ratios real devices report.
   for (const [w, h] of [[1440, 900], [390, 844], [2560, 1440]]) {
-    for (const dpr of [1, 2]) {
+    for (const deviceDpr of [1, 2, 3]) {
+      const dpr = Math.min(deviceDpr, capFor(w, h));
       const { W, phonePx } = run(THREE, fov, w, h);
       const texelsPerPixel = W / (phonePx * dpr);
-      if (texelsPerPixel > worst) { worst = texelsPerPixel; worstAt = `${w}x${h} at dpr ${dpr}`; }
+      if (texelsPerPixel > worst) { worst = texelsPerPixel; worstAt = `${w}x${h} at device dpr ${deviceDpr}, capped to ${dpr}`; }
     }
   }
   // Bounded both ways on purpose. Too small and the premise of this check is wrong. Too large and
