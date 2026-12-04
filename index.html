@@ -266,7 +266,22 @@ const APPS = [
   ['Fitness', '🏃', ['#2a2a2e', '#0c0c0e']], ['Translate', '🌐', ['#5ab0ff', '#1c4fe0']], ['Compass', '🧭', ['#2a2a2e', '#0c0c0e']],
 ];
 const DOCK = [0, 2, 10, 3];
-function drawHome(ctx, W, H, s, slide, now) {
+/* The backdrop -- wallpaper, status bar, clock and date -- does not move with the slide, so it lives in
+   its own canvas and is repainted only when the size or the minute changes. A swipe used to repaint one
+   linear and three full-canvas radial gradients and lay out all of this text on every single frame.
+   (The 860 x 1864 upload of the home canvas itself still happens once a frame while swiping; removing
+   that needs the wallpaper and the icon pages as two separate textures composited by the display
+   shader, which is a bigger change than this finding is worth.) */
+const backC = document.createElement('canvas');
+const backX = backC.getContext('2d');
+let backKey = '';
+function drawBackdrop(W, H, s, now) {
+  const key = `${W}x${H}:${s}:${now.getHours()}:${now.getMinutes()}`;
+  if (key === backKey) return;
+  backKey = key;
+  backC.width = W;
+  backC.height = H;
+  const ctx = backX;
   // Wallpaper: deep blue to violet with soft light blooms.
   const g = ctx.createLinearGradient(0, 0, W * 0.4, H);
   g.addColorStop(0, '#1c2a6b'); g.addColorStop(0.55, '#3a1f6e'); g.addColorStop(1, '#0d1030');
@@ -297,6 +312,14 @@ function drawHome(ctx, W, H, s, slide, now) {
   ctx.fillText(`${hh}:${mm}`, W / 2, 120 * s);
   ctx.font = `500 ${16 * s}px Inter, system-ui, sans-serif`;
   ctx.fillText(now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), W / 2, 178 * s);
+}
+function drawHome(ctx, W, H, s, slide, now) {
+  drawBackdrop(W, H, s, now);
+  ctx.drawImage(backC, 0, 0);
+  // The backdrop set these on its own canvas, so restore them on this one for the grid below.
+  ctx.fillStyle = '#fff';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
   // App grid, two pages side by side; slide moves between them (0 = first page, 1 = second).
   const icon = 60 * s, cellW = 92 * s, cellH = 104 * s;
   const cols = Math.max(4, Math.min(8, Math.floor((W - 32 * s) / cellW)));
@@ -448,6 +471,7 @@ function redrawGlass() {
   for (const imp of state.impacts) drawImpact(imp);
   offT.needsUpdate = lineT.needsUpdate = dmgT.needsUpdate = true;
   bakeNormals();
+  invalidate();
 }
 
 /* ---------- the room ----------
@@ -470,6 +494,12 @@ fetch('textures/kiara_interior_1k.hdr.b64.txt')
       scene.background = hdr;
       scene.backgroundBlurriness = 0.3;   // a shallow depth of field, as in a photo of the phone
       URL.revokeObjectURL(url);
+      invalidate();   // the room is the only light, so the first frame with it is a different picture
+    }, undefined, (err) => {
+      // Without this the blob URL leaks and a bad decode is silent: the phone keeps a black room, the
+      // glass reflects nothing, and nothing says why. The fetch's own .catch cannot see a loader failure.
+      URL.revokeObjectURL(url);
+      console.error('Cracked Screen: the room HDR did not decode; the phone will not be lit by the room.', err);
     });
   })
   .catch((err) => console.error('Cracked Screen: textures/kiara_interior_1k.hdr.b64.txt did not load.', err));
@@ -550,6 +580,15 @@ uniform sampler2D tOff, tLine;
 uniform vec2 uTexel;
 varying vec2 vUv;
 void main() {
+  /* A flat normal in the outermost texel ring. The cover glass spans the whole phone front (faceGeo is
+     PW by PH) but takes its UVs from the display (x / DW + 0.5), so over the bezel the UV runs outside
+     0..1 and the default ClampToEdge repeats this map's edge texels -- a crack that reached the display
+     edge was dragged in a straight band right across the aluminium. With the border flat, clamping
+     smears nothing. The cracks stop one texel short of the edge, which is 1/860 of the display. */
+  if (any(lessThan(vUv, uTexel)) || any(greaterThan(vUv, vec2(1.0) - uTexel))) {
+    gl_FragColor = vec4(0.5, 0.5, 1.0, 1.0);
+    return;
+  }
   vec2 tilt = (texture2D(tOff, vUv).rg - 128.0 / 255.0) * 0.6;   // each piece askew, up to about 0.28 rad
   vec2 d = uTexel * 3.0;
   vec2 groove = vec2(texture2D(tLine, vUv + vec2(d.x, 0.0)).r - texture2D(tLine, vUv - vec2(d.x, 0.0)).r,
@@ -591,10 +630,22 @@ const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 50);
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
 let phonePx = 1;   // the display's width on screen, in CSS px, for swipes
+/* Set by anything that changes the picture. The glass is transmissive, and r170 answers that with a
+   transmission pass: it sizes a render target to the whole viewport with samples 4 and
+   generateMipmaps, redraws every opaque object into it and regenerates its mipmaps -- every frame,
+   with no way to ask for less. So a frame nobody can tell from the last one is expensive, and under
+   prefers-reduced-motion the phone is held still, which made every one of those frames identical. */
+let needsRender = true;
+const invalidate = () => { needsRender = true; };
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  /* The transmission target follows the drawing buffer, so its cost is the square of this. A phone at
+     devicePixelRatio 3 was asking for a 2x-capped full-screen 4x MSAA target plus mipmaps every frame;
+     1.75 on a small screen cuts that target's pixels by a third and is still above 1 CSS pixel. */
+  const dpr = window.devicePixelRatio || 1;
+  renderer.setPixelRatio(Math.min(dpr, Math.min(w, h) < 540 ? 1.75 : 2));
   renderer.setSize(w, h, false);
+  invalidate();
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   // Back off just far enough that the whole phone fits with a margin, on wide and tall screens alike.
@@ -614,6 +665,7 @@ function crackAt(u, v) {
   offT.needsUpdate = lineT.needsUpdate = dmgT.needsUpdate = true;
   bakeNormals();
   hint.classList.add('gone');
+  invalidate();
 }
 let down = null;
 canvas.addEventListener('pointerdown', (e) => {
@@ -677,8 +729,11 @@ function slider(id, onChange) {
     const v = Number(input.value);
     out.textContent = v.toFixed(2);
     onChange(v);
+    invalidate();   // a slider can change the picture, and under reduced motion nothing else would redraw
   });
 }
+// Turning reduced motion on or off changes whether the phone sways, so draw at least one more frame.
+reduceMotion.addEventListener('change', invalidate);
 slider('bend', (v) => { coverGlass.normalScale.setScalar(v); fractures.material.normalScale.setScalar(v); });
 slider('spread', (v) => { state.spread = v; });
 document.getElementById('fix').addEventListener('click', () => {
@@ -706,12 +761,23 @@ function frame(now) {
     drawHome(homeX, W, H, S, state.slide, date);
     homeT.needsUpdate = true;
     state.dirty = false;
+    invalidate();
   }
   // The phone turns slowly, a few degrees each way, so the room slides across the glass and the pieces show
   // their tilt. Held still when the reader asks for less motion.
-  const tm = reduceMotion.matches ? 0 : now / 1000;
+  const still = reduceMotion.matches;
+  const tm = still ? 0 : now / 1000;
   phone.rotation.set(0.05 + 0.04 * Math.sin(tm * 0.31), -0.12 + 0.07 * Math.sin(tm * 0.23), 0);
-  renderer.render(scene, camera);
+  if (!still) invalidate();   // the sway changes the picture every frame; nothing else does
+  /* Only draw a frame that differs from the last. With the phone swaying this is every frame and
+     nothing changes, but under prefers-reduced-motion the picture is static, and this page's frame is
+     a full-viewport 4x MSAA transmission pass with mipmap regeneration -- the most expensive idle
+     frame in the set. The loop keeps running so a crack, a swipe, a resize or the minute changing is
+     still picked up at once. */
+  if (needsRender) {
+    renderer.render(scene, camera);
+    needsRender = false;
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
