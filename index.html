@@ -345,7 +345,19 @@ const W = 860, H = 1864, S = 2;
 const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
 const homeC = mk(), offC = mk(), lineC = mk(), dmgC = mk();
 const homeX = homeC.getContext('2d'), offX = offC.getContext('2d'), lineX = lineC.getContext('2d'), dmgX = dmgC.getContext('2d');
-const texOf = (c) => { const t = new THREE.CanvasTexture(c); t.minFilter = THREE.LinearFilter; t.generateMipmaps = false; return t; };
+/* These canvases are 860 x 1864, and the phone is drawn a few hundred pixels tall, so every one of
+   them is minified several times over. The two lines that used to be here turned three.js's own
+   defaults off -- `minFilter = LinearFilter` and `generateMipmaps = false` -- which left each screen
+   pixel taking a single bilinear tap out of that. A crack line or a glyph stem is about one texel
+   wide, so it landed between taps and appeared and vanished between frames as the phone swayed.
+   Texture already defaults to LinearMipmapLinearFilter with generateMipmaps true, so the fix is to
+   stop overriding it; those lines were the WebGL 1 workaround for non-power-of-two sizes, and r170
+   throws on WebGL 1 and creates a webgl2 context only, so the restriction they worked around is
+   gone. Anisotropy still has to be asked for (Texture.DEFAULT_ANISOTROPY is 1) and matters as much
+   as the mipmaps here, because the phone is nearly always seen at an angle, where trilinear alone
+   has to blur along the short axis as hard as the long one. Checked by checks/texture-check.mjs. */
+const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
+const texOf = (c) => { const t = new THREE.CanvasTexture(c); t.anisotropy = MAX_ANISO; return t; };
 const homeT = texOf(homeC), offT = texOf(offC), lineT = texOf(lineC), dmgT = texOf(dmgC);
 homeT.colorSpace = THREE.SRGBColorSpace;
 dmgT.colorSpace = THREE.SRGBColorSpace;
@@ -520,7 +532,14 @@ phone.add(display);
    of lineC). Both are baked into a normal map on the GPU whenever the glass changes. The cover glass refracts
    the display through that normal map with three.js transmission, so the picture shifts from piece to piece and
    bends at the cracks, and changes as the phone turns; its reflections of the room break up along the cracks. */
-const normalRT = new THREE.WebGLRenderTarget(W, H, { depthBuffer: false });
+/* The baked normal map is minified exactly as hard as the canvases above, and it is the one that
+   carries the crack grooves, so it needs the same treatment. WebGLRenderTarget does not share
+   Texture's defaults -- it forces `generateMipmaps: false` and `minFilter: LinearFilter` -- so both
+   have to be asked for here. r170 regenerates a render target's mipmaps at the end of every
+   `render` into it (WebGLTextures.updateRenderTargetMipmap), so bakeNormals below needs no change. */
+const normalRT = new THREE.WebGLRenderTarget(W, H, {
+  depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: MAX_ANISO,
+});
 const bakeScene = new THREE.Scene();
 const bakeCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 bakeScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
