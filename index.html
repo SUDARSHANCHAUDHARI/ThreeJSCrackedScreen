@@ -268,10 +268,7 @@ const APPS = [
 const DOCK = [0, 2, 10, 3];
 /* The backdrop -- wallpaper, status bar, clock and date -- does not move with the slide, so it lives in
    its own canvas and is repainted only when the size or the minute changes. A swipe used to repaint one
-   linear and three full-canvas radial gradients and lay out all of this text on every single frame.
-   (The 860 x 1864 upload of the home canvas itself still happens once a frame while swiping; removing
-   that needs the wallpaper and the icon pages as two separate textures composited by the display
-   shader, which is a bigger change than this finding is worth.) */
+   linear and three full-canvas radial gradients and lay out all of this text on every single frame. */
 const backC = document.createElement('canvas');
 const backX = backC.getContext('2d');
 let backKey = '';
@@ -313,61 +310,75 @@ function drawBackdrop(W, H, s, now) {
   ctx.font = `500 ${16 * s}px Inter, system-ui, sans-serif`;
   ctx.fillText(now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }), W / 2, 178 * s);
 }
-function drawHome(ctx, W, H, s, slide, now) {
-  drawBackdrop(W, H, s, now);
-  ctx.drawImage(backC, 0, 0);
-  // The backdrop set these on its own canvas, so restore them on this one for the grid below.
+/* The home screen is two canvases composited on the GPU (see homeMat below), so a swipe does not upload one per frame.
+   drawBase paints what stays put: the backdrop, the page dots and the dock. drawGrid paints both app pages
+   side by side, one screen width apart, on a transparent strip that the compositing pass slides across. */
+function homeLayout(W, H, s) {
+  const icon = 60 * s, cellW = 92 * s, cellH = 104 * s;
+  const cols = Math.max(4, Math.min(8, Math.floor((W - 32 * s) / cellW)));
+  const top = 220 * s;
+  const rows = Math.max(1, Math.floor((H - top - 150 * s) / cellH));
+  return { icon, cellW, cellH, cols, rows, top, gridW: cols * cellW };
+}
+function drawIcon(ctx, app, cx, cy, s, label) {
+  const [name, glyph, [c1, c2]] = app;
+  const icon = 60 * s, x = cx - icon / 2, y = cy - icon / 2, r = icon * 0.23;
+  const ig = ctx.createLinearGradient(0, y, 0, y + icon);
+  ig.addColorStop(0, c1); ig.addColorStop(1, c2);
+  ctx.fillStyle = ig;
+  ctx.beginPath(); ctx.roundRect(x, y, icon, icon, r); ctx.fill();
+  ctx.font = `${icon * 0.52}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+  ctx.fillText(glyph, cx, cy + icon * 0.03);
+  if (label) {
+    ctx.fillStyle = '#fff';
+    ctx.font = `500 ${12 * s}px Inter, system-ui, sans-serif`;
+    ctx.fillText(name, cx, cy + icon / 2 + 14 * s);
+  }
+}
+function drawGrid(canvas, W, H, s) {
+  const { icon, cellW, cellH, cols, rows, gridW } = homeLayout(W, H, s);
+  canvas.width = 2 * W;          // setting the size also clears the strip
+  canvas.height = rows * cellH;
+  const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff';
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'center';
-  // App grid, two pages side by side; slide moves between them (0 = first page, 1 = second).
-  const icon = 60 * s, cellW = 92 * s, cellH = 104 * s;
-  const cols = Math.max(4, Math.min(8, Math.floor((W - 32 * s) / cellW)));
-  const gridW = cols * cellW, top = 220 * s;
-  const rows = Math.max(1, Math.floor((H - top - 150 * s) / cellH));
   const perPage = cols * rows;
-  const drawIcon = (app, cx, cy, label) => {
-    const [name, glyph, [c1, c2]] = app;
-    const x = cx - icon / 2, y = cy - icon / 2, r = icon * 0.23;
-    const ig = ctx.createLinearGradient(0, y, 0, y + icon);
-    ig.addColorStop(0, c1); ig.addColorStop(1, c2);
-    ctx.fillStyle = ig;
-    ctx.beginPath(); ctx.roundRect(x, y, icon, icon, r); ctx.fill();
-    ctx.font = `${icon * 0.52}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
-    ctx.fillText(glyph, cx, cy + icon * 0.03);
-    if (label) {
-      ctx.fillStyle = '#fff';
-      ctx.font = `500 ${12 * s}px Inter, system-ui, sans-serif`;
-      ctx.fillText(name, cx, cy + icon / 2 + 14 * s);
-    }
-  };
   for (let page = 0; page < 2; page++) {
-    const ox = (W - gridW) / 2 + (page - slide) * W;
+    const ox = (W - gridW) / 2 + page * W;
     for (let n = 0; n < perPage; n++) {
       const app = APPS[(page * perPage + n) % APPS.length];
-      const cx = ox + (n % cols) * cellW + cellW / 2, cy = top + Math.floor(n / cols) * cellH + icon / 2;
-      if (cx < -cellW || cx > W + cellW) continue;
-      drawIcon(app, cx, cy, true);
+      const cx = ox + (n % cols) * cellW + cellW / 2, cy = Math.floor(n / cols) * cellH + icon / 2;
+      drawIcon(ctx, app, cx, cy, s, true);
     }
   }
-  // Page dots and the dock.
+}
+function drawBase(ctx, W, H, s, activePage, now) {
+  drawBackdrop(W, H, s, now);
+  ctx.drawImage(backC, 0, 0);
+  // The backdrop set these on its own canvas, so restore them on this one for the dock below.
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  const { cellW } = homeLayout(W, H, s);
+  // Page dots and the dock. The icon grid ends above both, so drawing them underneath it changes nothing.
   const dockH = 96 * s, dockY = H - dockH - 20 * s;
   for (let d = 0; d < 2; d++) {
-    ctx.fillStyle = `rgba(255,255,255,${Math.abs(d - slide) < 0.5 ? 0.95 : 0.4})`;
+    ctx.fillStyle = `rgba(255,255,255,${d === activePage ? 0.95 : 0.4})`;
     ctx.beginPath(); ctx.arc(W / 2 + (d - 0.5) * 14 * s, dockY - 18 * s, 3.5 * s, 0, Math.PI * 2); ctx.fill();
   }
   const dockW = Math.min(W - 24 * s, 4 * cellW + 24 * s);
   ctx.fillStyle = 'rgba(255,255,255,.18)';
   ctx.beginPath(); ctx.roundRect((W - dockW) / 2, dockY, dockW, dockH, 30 * s); ctx.fill();
-  DOCK.forEach((a, k) => drawIcon(APPS[a], (W - dockW) / 2 + 12 * s + (k + 0.5) * ((dockW - 24 * s) / 4), dockY + dockH / 2, false));
+  DOCK.forEach((a, k) => drawIcon(ctx, APPS[a], (W - dockW) / 2 + 12 * s + (k + 0.5) * ((dockW - 24 * s) / 4), dockY + dockH / 2, s, false));
 }
 
 /* ---------- canvases: screen, glass pieces, crack lines, LCD damage ----------
    The display is a fixed 860 × 1864 px canvas (a 19.5:9 phone), drawn at 2 px per point. */
 const W = 860, H = 1864, S = 2;
 const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
-const homeC = mk(), offC = mk(), lineC = mk(), dmgC = mk();
-const homeX = homeC.getContext('2d'), offX = offC.getContext('2d'), lineX = lineC.getContext('2d'), dmgX = dmgC.getContext('2d');
+const baseC = mk(), offC = mk(), lineC = mk(), dmgC = mk();
+const gridC = document.createElement('canvas');   // drawGrid sizes it: two pages wide, the icon rows tall
+const baseX = baseC.getContext('2d'), offX = offC.getContext('2d'), lineX = lineC.getContext('2d'), dmgX = dmgC.getContext('2d');
 /* These canvases are 860 x 1864, and the phone is drawn a few hundred pixels tall, so every one of
    them is minified several times over. The two lines that used to be here turned three.js's own
    defaults off -- `minFilter = LinearFilter` and `generateMipmaps = false` -- which left each screen
@@ -381,9 +392,19 @@ const homeX = homeC.getContext('2d'), offX = offC.getContext('2d'), lineX = line
    has to blur along the short axis as hard as the long one. Checked by checks/texture-check.mjs. */
 const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
 const texOf = (c) => { const t = new THREE.CanvasTexture(c); t.anisotropy = MAX_ANISO; return t; };
-const homeT = texOf(homeC), offT = texOf(offC), lineT = texOf(lineC), dmgT = texOf(dmgC);
-homeT.colorSpace = THREE.SRGBColorSpace;
+const offT = texOf(offC), lineT = texOf(lineC), dmgT = texOf(dmgC);
 dmgT.colorSpace = THREE.SRGBColorSpace;
+/* The two home-screen layers are only read texel for texel by the compositing pass, so they need no
+   mipmaps and no filtering; homeRT, which that pass draws into, carries both. No colorSpace either: the
+   pass blends the stored sRGB values, premultiplied, which is what the 2D canvas itself does. */
+const layerOf = (c) => {
+  const t = new THREE.CanvasTexture(c);
+  t.minFilter = t.magFilter = THREE.NearestFilter;
+  t.generateMipmaps = false;
+  t.premultiplyAlpha = true;
+  return t;
+};
+const baseT = layerOf(baseC), gridT = layerOf(gridC);
 
 const state = { slide: 0, slideTarget: 0, drag: 0, bleed: true, bend: 1, spread: 1, impacts: [], dirty: true, minute: -1 };
 
@@ -535,10 +556,17 @@ const bezel = new THREE.Mesh(faceGeo, new THREE.MeshStandardMaterial({ color: 0x
 bezel.position.z = FRONT + 0.0005;
 phone.add(bezel);
 
+/* The composed home screen. Mipmapped and anisotropic like the canvas textures, for the same reason; sRGB, so
+   the display samples it decoded. r170 regenerates its mipmaps after each render into it. */
+const homeRT = new THREE.WebGLRenderTarget(W, H, {
+  depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, anisotropy: MAX_ANISO,
+  colorSpace: THREE.SRGBColorSpace,
+});
+
 // The display: the home screen and the LCD damage, giving off its own light. It is drawn at 1/EXPOSURE so it
 // comes out at its true colours after tone mapping, seen through the glass.
 const display = new THREE.Mesh(new THREE.PlaneGeometry(DW, DH), new THREE.ShaderMaterial({
-  uniforms: { tHome: { value: homeT }, tDmg: { value: dmgT }, uGain: { value: 1 / EXPOSURE }, uSize: { value: new THREE.Vector2(DW, DH) }, uRadius: { value: CORNER - BEZEL } },
+  uniforms: { tHome: { value: homeRT.texture }, tDmg: { value: dmgT }, uGain: { value: 1 / EXPOSURE }, uSize: { value: new THREE.Vector2(DW, DH) }, uRadius: { value: CORNER - BEZEL } },
   vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: `
 uniform sampler2D tHome, tDmg;
@@ -601,6 +629,60 @@ function bakeNormals() {
   renderer.render(bakeScene, bakeCam);
   renderer.setRenderTarget(null);
 }
+/* The home screen, composed into homeRT: the base layer with the icon strip over it, shifted by the slide.
+   A swipe only changes uShift. The blend is done on sRGB values, as the canvas would; the result is then
+   decoded to linear because the sRGB render target encodes whatever a shader writes. */
+const homeMat = new THREE.ShaderMaterial({
+  uniforms: { tBase: { value: baseT }, tGrid: { value: gridT }, uShift: { value: 0 }, uGridY: { value: 0 } },
+  vertexShader: `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `
+uniform sampler2D tBase, tGrid;
+uniform int uShift, uGridY;   // the slide in texels, and the strip's bottom edge above the screen's
+vec3 toLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec3 col = texelFetch(tBase, p, 0).rgb;
+  ivec2 g = p + ivec2(uShift, -uGridY), size = textureSize(tGrid, 0);
+  if (g.x >= 0 && g.y >= 0 && g.x < size.x && g.y < size.y) {
+    vec4 app = texelFetch(tGrid, g, 0);
+    col = app.rgb + col * (1.0 - app.a);
+  }
+  gl_FragColor = vec4(toLinear(col), 1.0);
+}`,
+  depthTest: false, depthWrite: false,
+});
+const homeScene = new THREE.Scene();
+homeScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), homeMat));
+// What is in homeRT now. Setting gridStale, baseKey or homeShift back makes updateHome redo that part.
+let gridStale = true, baseKey = '', homeShift = null;
+function updateHome(now) {
+  let changed = false;
+  if (gridStale) {
+    drawGrid(gridC, W, H, S);
+    gridT.needsUpdate = true;
+    const { top, rows, cellH } = homeLayout(W, H, S);
+    homeMat.uniforms.uGridY.value = H - top - rows * cellH;
+    gridStale = false;
+    changed = true;
+  }
+  // The base layer changes with the minute and when the swipe passes half way (the page dots).
+  const page = state.slide < 0.5 ? 0 : 1;
+  const key = `${now.getHours()}:${now.getMinutes()}:${page}`;
+  if (key !== baseKey) {
+    drawBase(baseX, W, H, S, page, now);
+    baseT.needsUpdate = true;
+    baseKey = key;
+    changed = true;
+  }
+  const shift = Math.round(state.slide * W);
+  if (!changed && shift === homeShift) return;
+  homeShift = homeMat.uniforms.uShift.value = shift;
+  renderer.setRenderTarget(homeRT);
+  renderer.render(homeScene, bakeCam);
+  renderer.setRenderTarget(null);
+}
+// A restored context has lost what was rendered into homeRT, so compose it again.
+canvas.addEventListener('webglcontextrestored', () => { homeShift = null; state.dirty = true; });
 // Cover glass: its UVs line up with the display's, so the normal map sits exactly over the picture.
 const glassGeo = faceGeo.clone();
 {
@@ -744,7 +826,7 @@ document.getElementById('fix').addEventListener('click', () => {
 resize();
 redrawGlass();
 // Redraw once the fonts arrive, so the clock and labels use them.
-document.fonts.ready.then(() => { state.dirty = true; });
+document.fonts.ready.then(() => { backKey = ''; baseKey = ''; gridStale = true; state.dirty = true; });
 
 /* ---------- loop ---------- */
 let last = performance.now();
@@ -758,8 +840,7 @@ function frame(now) {
   const date = new Date();
   if (date.getMinutes() !== state.minute) { state.minute = date.getMinutes(); state.dirty = true; }
   if (state.dirty) {
-    drawHome(homeX, W, H, S, state.slide, date);
-    homeT.needsUpdate = true;
+    updateHome(date);
     state.dirty = false;
     invalidate();
   }

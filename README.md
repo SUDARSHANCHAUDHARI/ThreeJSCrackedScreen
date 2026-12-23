@@ -18,7 +18,7 @@ ThreeJSCrackedScreen is a single-page WebGL piece. A real 3D phone stands in a p
 
 ## Overview
 
-The home screen is drawn on a 2D canvas. Three more canvases hold the damage: how far each piece of glass shifts the picture, the crack lines, and the LCD damage. The phone's display shows the home screen with the ink blots and dead lines in it. The pieces and the crack lines are baked into a normal map for the cover glass, and three.js transmission refracts the display through it, so the picture shifts from piece to piece and bends at each crack. A 360° HDR photo of the room lights the phone and shows in its glass. There is no model file, no npm install and no build step.
+The home screen is drawn on two 2D canvases, one for what stays put and one for the two pages of icons, which the GPU composites so a swipe does not upload a canvas on every frame. Three more canvases hold the damage: how far each piece of glass shifts the picture, the crack lines, and the LCD damage. The phone's display shows the home screen with the ink blots and dead lines in it. The pieces and the crack lines are baked into a normal map for the cover glass, and three.js transmission refracts the display through it, so the picture shifts from piece to piece and bends at each crack. A 360° HDR photo of the room lights the phone and shows in its glass. There is no model file, no npm install and no build step.
 
 ## Features
 
@@ -50,6 +50,7 @@ Requirements: a current browser with WebGL and an internet connection. three.js 
 
 - **Cracks.** `crackImpact` lays jittered spokes out from the tap and joins them near it with partial jagged rings. The rings mark off pieces of glass, built from the same jagged lines as the cracks, so every jump in the picture sits on a crack line. Pieces nearer the tap shift more; the outermost ring's pieces do not shift at all. Spokes run on past the rings, wandering, sometimes with a branch.
 - **Gestures.** `classifyGesture` treats a short touch that barely moves as a tap, and a long sideways drag as a swipe.
+- **The home screen.** One canvas holds the wallpaper, status bar, clock, page dots and dock; a second holds both icon pages side by side. A shader lays the icon strip over the first into a mipmapped render target, shifted by the swipe, so the canvases are uploaded only when the minute, the active page or the fonts change.
 - **Seeds.** Each crack keeps its random seed, so a resize redraws exactly the same cracks.
 - **The phone.** A 7.2 × 14.9 × 0.8 cm body (`ExtrudeGeometry` with a bevel) with a 19.5:9 display under a cover glass. The display draws the home screen and the LCD damage as its own light, at 1 / exposure so it keeps its true colours after tone mapping.
 - **Cracks in 3D.** Red and green of the pieces canvas give each piece's tilt, and a soft band around each crack is a groove. Both are baked on the GPU into a normal map whenever the glass changes. The cover glass is a `MeshPhysicalMaterial` with transmission and dispersion that refracts the display through that normal map, so the picture shifts from piece to piece, bends at the cracks and changes as the phone turns. The fracture lines themselves are a rough white layer lit by the room.
